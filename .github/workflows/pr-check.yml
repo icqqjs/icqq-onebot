@@ -19,7 +19,7 @@ on:
         description: "要检查的源码 commit SHA"
         required: true
 
-run-name: PR #${{ github.event.client_payload.pr || inputs.pr }} · ${{ github.event.client_payload.sha || inputs.sha }}
+run-name: "PR #${{ github.event.client_payload.pr || inputs.pr }} · ${{ github.event.client_payload.sha || inputs.sha }}"
 
 permissions:
   contents: read
