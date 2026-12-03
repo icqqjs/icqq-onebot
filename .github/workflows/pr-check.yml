@@ -1,0 +1,129 @@
+name: PR Check
+
+# 源码仓库（icqqjs/icqq-rust-onebot）的 PR 检查在这里跑。源码仓库的 CI 只负责在 PR
+# 打开/更新时发一次 repository_dispatch（event-type: pr-check），十秒内结束；检出、
+# 门禁和编译全部由本工作流承担。结果只在本仓库 Actions 中查看，不回写源码仓库 PR。
+#
+# Linux 作业逐条对应源码仓库 CLAUDE.md 第 8 节的 cargo 门禁（`git diff --check` 属于
+# 本地提交前检查，不在此列）；第一步会核对两边是否一致。Windows 只保留默认与无默认
+# 特性的编译检查。
+on:
+  repository_dispatch:
+    types: [pr-check]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "源码仓库 PR 编号"
+        required: true
+      sha:
+        description: "要检查的源码 commit SHA"
+        required: true
+
+run-name: PR #${{ github.event.client_payload.pr || inputs.pr }} · ${{ github.event.client_payload.sha || inputs.sha }}
+
+permissions:
+  contents: read
+
+# 同一个 PR 推了新提交时，取消旧提交上还没跑完的检查。
+concurrency:
+  group: pr-check-${{ github.event.client_payload.pr || inputs.pr }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  SOURCE_SHA: ${{ github.event.client_payload.sha || inputs.sha }}
+
+jobs:
+  linux:
+    name: Linux quality gates
+    runs-on: ubuntu-latest
+    env:
+      # 特性矩阵会在托管 runner 上堆出多份 debug 产物，关掉增量与调试信息控制磁盘占用。
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - name: 拉取源码
+        uses: actions/checkout@v4
+        with:
+          repository: icqqjs/icqq-rust-onebot
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          ref: ${{ env.SOURCE_SHA }}
+
+      - name: 拉取本工作流（用于核对门禁清单）
+        uses: actions/checkout@v4
+        with:
+          path: _ci
+
+      - name: 核对门禁清单与 CLAUDE.md 第 8 节一致
+        run: |
+          python3 - <<'GATES'
+          import io, sys
+
+          rules = io.open('CLAUDE.md', encoding='utf-8').read().splitlines()
+          workflow = io.open('_ci/.github/workflows/pr-check.yml', encoding='utf-8').read()
+
+          starts = [i for i, line in enumerate(rules) if line.startswith('## 8.')]
+          if len(starts) != 1:
+              sys.exit('CLAUDE.md 里找不到唯一的 "## 8." 小节')
+          start = starts[0]
+          end = next(i for i, line in enumerate(rules[start + 1:], start + 1)
+                     if line.startswith('## '))
+
+          gates = [line for line in rules[start:end] if line.startswith('cargo ')]
+          if not gates:
+              sys.exit('CLAUDE.md 第 8 节没有读到任何 cargo 门禁命令')
+
+          missing = [g for g in gates if 'cargo +stable ' + g[len('cargo '):] not in workflow]
+          if missing:
+              sys.exit('pr-check.yml 缺少门禁命令: ' + '; '.join(missing))
+
+          print('CLAUDE.md 第 8 节的 %d 条门禁命令全部出现在 pr-check.yml' % len(gates))
+          GATES
+
+      - name: 安装 Rust 工具链
+        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy --no-self-update
+
+      - name: 格式检查
+        run: cargo +stable fmt --all -- --check
+
+      - name: Clippy（全特性，0 警告）
+        run: cargo +stable clippy --workspace --all-targets --all-features -- -D warnings
+
+      - name: 测试（默认特性）
+        run: cargo +stable test --workspace
+
+      - name: 测试（无默认特性）
+        run: cargo +stable test --workspace --no-default-features
+
+      - name: 语音转码特性单独测试
+        run: cargo +stable test -p icqq-core --no-default-features --features media-ptt-transcode --test ptt_transcode
+
+      - name: 视频取帧特性单独测试
+        run: cargo +stable test -p icqq-core --no-default-features --features media-video-frame message::video
+
+      - name: 应用编译检查（全特性）
+        run: cargo +stable check -p icqq-app --all-features
+
+      - name: 应用编译检查（无默认特性）
+        run: cargo +stable check -p icqq-app --no-default-features
+
+  windows:
+    name: Windows compile checks
+    runs-on: windows-latest
+    steps:
+      - name: 拉取源码
+        uses: actions/checkout@v4
+        with:
+          repository: icqqjs/icqq-rust-onebot
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          ref: ${{ env.SOURCE_SHA }}
+
+      - name: 安装 Rust 工具链
+        run: rustup toolchain install stable --profile minimal --no-self-update
+
+      - name: 编译检查（默认特性）
+        run: cargo +stable check --workspace
+
+      - name: 编译检查（无默认特性）
+        run: cargo +stable check --workspace --no-default-features
